@@ -1,0 +1,25 @@
+{
+  "base": "develop",
+  "server": "dev",
+  "note": "옐로배너 노출 통계(CTVR-17295~17300) develop 배포 검수. 앱 3종은 기기 환경 확인 전이라 미실행.",
+  "items": [
+    {
+      "ticket": "CTVR-17297", "app": "CMS(cms)", "kind": "web-admin", "video": true,
+      "title": "CMS 통계관리 > 옐로배너 노출 목록·엑셀",
+      "checks": [
+        {"id": "list", "screen": "옐로배너 노출 목록", "path": "/stats/yellow-banners", "expect": "집계 기간·플랫폼·노출 위치·게시상태·검색, 열 11개, 합계 행, 'N까지 집계'"},
+        {"id": "platform-filter", "screen": "플랫폼 필터", "path": "/stats/yellow-banners", "expect": "레모글라스 선택 뒤 조회하면 노출 플랫폼 열이 레모글라스만"},
+        {"id": "sort", "screen": "정렬 4종", "path": "/stats/yellow-banners", "expect": "노출수·클릭수·CTR·게시 시작일 정렬 선택지"},
+        {"id": "excel-reason", "screen": "엑셀 다운로드 사유 팝업", "path": "/stats/yellow-banners", "expect": "사유 팝업에 닫기·다운로드 버튼. 저장은 누르지 않음"}
+      ]
+    },
+    {"ticket": "CTVR-17296", "app": "통계 서버(stats)", "kind": "web-admin", "video": false, "title": "일 배치·집계 데이터", "checks": [
+      {"id": "batch-log", "screen": "dev 통계 DB 조회", "path": null, "expect": "batch_log 연속 SUCCESS, 일 집계 합계 = 원본 사건 합계"}]},
+    {"ticket": "CTVR-17298", "app": "레모글라스(flutter-app)", "kind": "android-phone", "video": true, "title": "옐로배너 노출·클릭 사건 전송", "checks": [
+      {"id": "events", "screen": "스크린채널 화면", "path": null, "expect": "기기 환경 확인 전 — 미실행"}]},
+    {"ticket": "CTVR-17299", "app": "레TB(flutter-tvapp)", "kind": "android-tv", "video": true, "title": "옐로배너 노출 사건 전송", "checks": [
+      {"id": "events", "screen": "스크린채널 화면", "path": null, "expect": "기기 환경 확인 전 — 미실행"}]},
+    {"ticket": "CTVR-17300", "app": "레CTV(ctv)", "kind": "web-tv", "video": true, "title": "옐로배너 노출 사건 전송", "checks": [
+      {"id": "events", "screen": "스크린채널 화면", "path": null, "expect": "기기 환경 확인 전 — 미실행"}]}
+  ]
+}
