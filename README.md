@@ -10,7 +10,7 @@
 ## 구조
 
 ```
-bin/qa                 명령(new·wt·build·patch·serve·run·note·report·tc-results·status·clean)
+bin/qa                 명령(new·wt·build·patch·serve·emu·run·note·report·tc-results·status·clean)
 lib/config.js          실행 폴더(QA_RUN)·프로젝트 설정·계정 파일 읽기
 lib/web.js             Playwright 엔진: session() → check()/shot()/info() → close()
 lib/android.sh         adb 엔진: a_launch·a_tab·a_tap_text·a_check·a_shot·a_info·a_rec_start/stop …
@@ -47,12 +47,14 @@ bin/qa wt web webmobile ctv cms crm app tvapp        # 워크트리 + 의존성 
 bin/qa patch ctv                                     # project.json 의 devPatches(검수 전용) 적용
 bin/qa serve web webmobile ctv cms crm               # 개발 서버(project.json 의 port)
 bin/qa build app && bin/qa build tvapp               # 안드로이드 APK(.fvmrc 의 Flutter 버전 사용)
+bin/qa emu start <AVD 이름>                             # 에뮬레이터 켜기(부팅까지 기다림)
 bin/qa run projects/cmb/scenarios/2026-7th/*.js projects/cmb/scenarios/2026-7th/*.sh
 bin/qa run projects/cmb/scenarios/2026-6th/cms-16281-16282.js -- content   # -- 뒤는 시나리오 인자
 bin/qa note webmobile CTVR-1 03-modal info "진입 경로 없음 — 코드로 확인" --reason human-judge   # 필요한 경우
 bin/qa report                                        # $QA_RUN/report/index.html (checklist 가 템플릿이면 맨 위 경고)
 bin/qa tc-results --out $QA_RUN/report/tc-results.json   # TC 단계별 결과(아래 "사람 TC와 잇기")
-bin/qa stop; bin/qa unpatch ctv; bin/qa clean
+bin/qa stop                                          # 이 실행 폴더가 켠 서버와 에뮬레이터를 끈다. 검수가 끝나면 꼭 한다
+bin/qa unpatch ctv; bin/qa clean
 ```
 
 ## 시나리오 작성
