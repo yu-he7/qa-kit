@@ -125,7 +125,7 @@ build)
   sed -i 's/^org.gradle.jvmargs=.*/org.gradle.jvmargs=-Xmx2g -XX:MaxMetaspaceSize=768m/' "$P"
   grep -q '^kotlin.daemon.jvmargs' "$P" || echo 'kotlin.daemon.jvmargs=-Xmx1g' >> "$P"
   grep -q '^org.gradle.workers.max' "$P" || echo 'org.gradle.workers.max=4' >> "$P"
-  # 빌드가 끝나면 데몬이 1분 뒤 스스로 꺼진다. gradlew --stop 은 같은 버전을 쓰는 다른 빌드까지 끄므로 쓰지 않는다.
+  # 빌드가 끝나면 데몬이 1분 뒤 스스로 꺼진다. ~/.gradle/gradle.properties 에 같은 설정이 있으면 그 값이 먼저다. gradlew --stop 은 같은 버전을 쓰는 다른 빌드까지 끄므로 쓰지 않는다.
   grep -q '^org.gradle.daemon.idletimeout' "$P" || echo 'org.gradle.daemon.idletimeout=60000' >> "$P"
   cd "$W"; { date '+%T start flutter '"$v"; "$F/flutter" pub get; } > "$L" 2>&1 || die "pub get 실패: $L"
   if grep -q build_runner pubspec.yaml; then "$F/dart" run build_runner build --delete-conflicting-outputs >> "$L" 2>&1 || die "codegen 실패: $L"; fi
