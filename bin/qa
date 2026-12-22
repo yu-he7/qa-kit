@@ -3,7 +3,9 @@
 #   qa new <project> <round> [제목] [--checklist <파일>]   실행 폴더 생성(~/qa-runs/<project>-<round>), checklist 복사(파일 > 회차 > 템플릿)
 #   qa wt <app...>                    대상 저장소를 기준 브랜치로 분리 워크트리 생성 + 의존성 설치(웹) / 빌드(안드로이드)
 #   qa patch <app> | unpatch <app>    QA 전용 로컬 패치 적용·원복(커밋 안 함)
-#   qa serve <app...> | stop          웹 개발 서버 시작(로그: logs/vite-<app>.log) · 모두 종료
+#   qa serve <app...>                 웹 개발 서버 시작(로그: logs/vite-<app>.log)
+#   qa emu start <app|AVD> | stop | list   안드로이드 에뮬레이터 켜기(부팅까지 기다림) · 이 실행 폴더가 켠 것만 끄기 · 도는 것 보기
+#   qa stop                           이 실행 폴더가 켠 서버와 에뮬레이터를 모두 끔(다른 것은 두고 감)
 #   qa build <app>                    안드로이드 APK 빌드(.fvmrc 의 Flutter 버전)
 #   qa run <scenario...> [-- 인자...]  시나리오 실행(.js 는 node, .sh 는 bash). QA_RUN·QA_KIT·QA_ADB 와 -- 뒤 인자를 넘긴다
 #   qa note <app> <ticket> <id> <verdict> "<사유>" [--reason <reason>]   사람이 확인한 판정·사유 기록
@@ -29,6 +31,37 @@ print(v if not isinstance(v, (dict, list)) else json.dumps(v, ensure_ascii=False
 EOF
 }
 app_field() { pj "p['apps']['$1'].get('$2', '${3:-}')"; }
+# 이 실행 폴더가 켠 것만 끈다. 다른 사람·다른 회차가 켠 서버와 에뮬레이터는 두고 간다.
+kill_tree() { local k; for k in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$k"; done; kill "$1" 2>/dev/null || true; }
+qa_adb() { local a=${QA_ADB:-$(pj "x(p.get('adb',''))")}; "${a:-adb}" "$@" 2>/dev/null </dev/null | tr -d '\r'; }
+emu_name() { qa_adb -s "$1" emu avd name | head -1; }   # emulator-5554 → AVD 이름
+emu_serial() { local s; for s in $(qa_adb devices | awk '/^emulator-/{print $1}'); do [ "$(emu_name "$s")" = "$1" ] && { echo "$s"; return; }; done; return 0; }
+stop_servers() {
+  local f pid port n=0
+  for f in "$QA_RUN"/state/serve-*.pid; do
+    [ -f "$f" ] || continue; read -r pid port < "$f"
+    # 번호가 다른 프로그램에 다시 쓰였으면 끄지 않는다
+    if ps -o command= -p "$pid" 2>/dev/null | grep -q -- "$port"; then kill_tree "$pid"; n=$((n + 1)); fi
+    rm -f "$f"
+  done
+  echo "개발 서버 종료 ${n}개"
+}
+stop_emus() {
+  local f avd s i
+  for f in "$QA_RUN"/state/emu-*; do
+    [ -f "$f" ] || continue; avd=$(cat "$f"); s=$(emu_serial "$avd")
+    if [ -n "$s" ]; then
+      qa_adb -s "$s" emu kill >/dev/null || true
+      for i in $(seq 1 "${QA_EMU_WAIT:-20}"); do [ -n "$(emu_serial "$avd")" ] || break; sleep 1; done
+      [ -z "$(emu_serial "$avd")" ] || { echo "에뮬레이터가 아직 돕니다: $avd ($s)" >&2; continue; }
+      echo "에뮬레이터 종료: $avd"
+    fi
+    rm -f "$f"
+  done
+}
+still_on() {
+  local f; for f in "$QA_RUN"/state/serve-*.pid "$QA_RUN"/state/emu-*; do [ -f "$f" ] && echo "  켜 둔 것: $(basename "$f" .pid)"; done; return 0
+}
 wt_of() { echo "$QA_RUN/wt/$(app_field "$1" repo)"; }
 
 cmd=${1:-help}; shift || true
@@ -85,10 +118,11 @@ build)
   sed -i 's/^org.gradle.jvmargs=.*/org.gradle.jvmargs=-Xmx2g -XX:MaxMetaspaceSize=768m/' "$P"
   grep -q '^kotlin.daemon.jvmargs' "$P" || echo 'kotlin.daemon.jvmargs=-Xmx1g' >> "$P"
   grep -q '^org.gradle.workers.max' "$P" || echo 'org.gradle.workers.max=4' >> "$P"
+  # 빌드가 끝나면 데몬이 1분 뒤 스스로 꺼진다. gradlew --stop 은 같은 버전을 쓰는 다른 빌드까지 끄므로 쓰지 않는다.
+  grep -q '^org.gradle.daemon.idletimeout' "$P" || echo 'org.gradle.daemon.idletimeout=60000' >> "$P"
   cd "$W"; { date '+%T start flutter '"$v"; "$F/flutter" pub get; } > "$L" 2>&1 || die "pub get 실패: $L"
   if grep -q build_runner pubspec.yaml; then "$F/dart" run build_runner build --delete-conflicting-outputs >> "$L" 2>&1 || die "codegen 실패: $L"; fi
   "$F/flutter" build apk --debug --flavor "$(app_field "$a" flavor development)" --dart-define="$(app_field "$a" dartDefine)" >> "$L" 2>&1 && rc=0 || rc=$?
-  (cd android && ./gradlew --stop >/dev/null 2>&1) || true; pkill -f KotlinCompileDaemon 2>/dev/null || true
   echo "$a build rc=$rc"; ls "$W"/build/app/outputs/flutter-apk/*.apk 2>/dev/null
   ;;
 patch|unpatch)
@@ -110,13 +144,43 @@ serve)
   need_run
   for a in "$@"; do
     W=$(wt_of "$a"); port=$(app_field "$a" port); c=$(app_field "$a" serve); c=${c//\{port\}/$port}
-    (cd "$W" && nohup bash -c "$c" > "$QA_RUN/logs/vite-$a.log" 2>&1 &)
+    (cd "$W" && { nohup bash -c "$c" > "$QA_RUN/logs/vite-$a.log" 2>&1 & echo "$! $port" > "$QA_RUN/state/serve-$a.pid"; })
     for i in $(seq 1 30); do curl -s -o /dev/null "http://127.0.0.1:$port/" && break; sleep 2; done
     curl -s -o /dev/null "http://127.0.0.1:$port/" && echo "$a http://127.0.0.1:$port" || die "$a 서버 기동 실패: logs/vite-$a.log"
   done
   ;;
 stop)
-  need_run; pkill -f "vite --host 127.0.0.1 --port" || true; echo "개발 서버 종료"
+  need_run; stop_servers; stop_emus
+  ;;
+emu)
+  need_run; sub=${1:-list}; shift || true
+  case $sub in
+  list)
+    for s in $(qa_adb devices | awk '/^emulator-/{print $1}'); do
+      n=$(emu_name "$s"); [ -f "$QA_RUN/state/emu-$n" ] && who="이 실행 폴더가 켬" || who="다른 곳에서 켬"; echo "$s  $n  ($who)"
+    done ;;
+  stop) stop_emus ;;
+  start)
+    [ $# -ge 1 ] || die "usage: qa emu start <app|AVD>"
+    avd=$(pj "p['apps'].get('$1', {}).get('avd') or '$1'")
+    s=$(emu_serial "$avd")
+    if [ -n "$s" ]; then echo "이미 돕니다: $avd ($s). 이 실행 폴더가 켠 것이 아니면 qa stop 이 끄지 않습니다."; exit 0; fi
+    a=${QA_ADB:-$(pj "x(p.get('adb',''))")}; a=${a:-$(command -v adb || true)}; [ -n "$a" ] || die "adb 가 없습니다"
+    E=${QA_EMULATOR:-}
+    [ -n "$E" ] || for E in "$(dirname "$a")/../emulator/emulator.exe" "$(dirname "$a")/../emulator/emulator" "$(command -v emulator || true)"; do [ -f "$E" ] && break; done
+    [ -f "$E" ] || die "emulator 를 찾지 못했습니다. QA_EMULATOR 로 경로를 주십시오"
+    "$E" -list-avds </dev/null 2>/dev/null | tr -d '\r' | grep -qxF -- "$avd" || die "없는 AVD: $avd"
+    nohup "$E" -avd "$avd" -no-snapshot-save > "$QA_RUN/logs/emu-$avd.log" 2>&1 </dev/null &
+    echo "$avd" > "$QA_RUN/state/emu-$avd"
+    for i in $(seq 1 "${QA_EMU_WAIT:-90}"); do
+      s=$(emu_serial "$avd"); [ -n "$s" ] && [ "$(qa_adb -s "$s" shell getprop sys.boot_completed)" = 1 ] && break; s=; sleep 2
+    done
+    [ -n "$s" ] || die "부팅을 확인하지 못했습니다: logs/emu-$avd.log (끄기: qa emu stop)"
+    # 작업 세션이 끝날 때 함께 끄는 도구가 있으면 알려 둔다(없어도 된다)
+    if command -v skillctl >/dev/null 2>&1; then skillctl reap --register-emulator "$avd" >/dev/null 2>&1 || true; fi
+    echo "$avd $s 부팅 완료. 검수가 끝나면 qa stop" ;;
+  *) die "usage: qa emu start <app|AVD> | stop | list" ;;
+  esac
   ;;
 run)
   need_run; export QA_ADB=${QA_ADB:-$(pj "x(p.get('adb',''))")}
@@ -126,7 +190,9 @@ run)
   done
   ;;
 note) need_run; python3 "$KIT/lib/note.py" "$@" ;;
-report) need_run; (cd "$KIT" && node lib/report.js) ;;
+report)
+  need_run; (cd "$KIT" && node lib/report.js); on=$(still_on)
+  [ -z "$on" ] || printf '%s\n검수가 끝났으면 qa stop 으로 끄십시오.\n' "$on" ;;
 tc-results)
   need_run; args=()
   while [ $# -gt 0 ]; do case $1 in --out) [ $# -ge 2 ] || die "usage: qa tc-results [--out <파일>]"; args+=(--out "$(realpath -m "$2")"); shift 2 ;; *) die "usage: qa tc-results [--out <파일>]" ;; esac; done
@@ -135,10 +201,11 @@ status)
   need_run; echo "run: $QA_RUN ($(pj "r['title']"))"
   for W in "$QA_RUN"/wt/*/; do [ -d "$W/.git" ] || [ -f "$W/.git" ] || continue; echo "  wt $(basename "$W") $(git -C "$W" log --oneline -1 | cut -c1-60) · 변경 $(git -C "$W" status -s | wc -l)"; done
   ss -ltn 2>/dev/null | grep -oE '127.0.0.1:51[0-9]{2}' | sed 's/^/  서버 /' || true
+  still_on
   echo "  결과 $(ls "$QA_RUN"/results/*.json 2>/dev/null | wc -l)건"
   ;;
 clean)
-  need_run
+  need_run; stop_servers; stop_emus
   for W in "$QA_RUN"/wt/*/; do
     [ -e "$W/.git" ] || continue
     [ -z "$(git -C "$W" status -s --untracked-files=no)" ] || { echo "변경이 남은 워크트리는 건너뜀: $W"; continue; }

@@ -142,11 +142,17 @@ CMB_DEV_MEMBER_KEYWORD=   # CRM 회원 검색 시나리오에서 찾을 dev 테�
    fvm install 3.x.y
    ```
 4. 에뮬레이터를 띄운다. 폰 앱은 폰 이미지, TV 앱은 Android TV 이미지를 쓴다.
+   `bin/qa emu start <AVD 이름>`으로 켜면 부팅까지 기다린다. `project.local.json`의 `apps.<앱키>.avd`에 이름을 적으면 앱키로 켤 수 있다.
 5. `adb devices`로 기기가 보이는지 확인한다.
 
-**WSL에서 Windows 에뮬레이터를 쓰는 경우**: 에뮬레이터는 Windows Android Studio에서 띄우고,
+**WSL에서 Windows 에뮬레이터를 쓰는 경우**: 에뮬레이터는 Windows Android Studio나 `bin/qa emu start`로 띄우고,
 `project.json`의 `adb`에 Windows의 `adb.exe` 경로(`/mnt/c/Users/<사용자>/AppData/Local/Android/Sdk/platform-tools/adb.exe`)를 넣는다.
 APK 빌드는 WSL 안의 SDK·JDK로 한다. 빌드가 메모리 부족으로 죽지 않도록 `qa build`가 워크트리의 Gradle 메모리 설정을 줄인다.
+
+**검수가 끝나면 `bin/qa stop`을 실행한다.** 에뮬레이터 하나가 메모리 약 3 GB를 쓴다.
+`qa stop`과 `qa clean`은 이 실행 폴더가 켠 서버와 에뮬레이터만 끈다.
+Android Studio나 다른 회차에서 켠 것은 끄지 않으므로 직접 끈다.
+무엇이 켜져 있는지는 `bin/qa emu list`와 `bin/qa status`로 본다.
 
 ## 6. 네트워크
 
