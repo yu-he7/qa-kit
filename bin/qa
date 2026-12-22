@@ -34,30 +34,35 @@ app_field() { pj "p['apps']['$1'].get('$2', '${3:-}')"; }
 # 이 실행 폴더가 켠 것만 끈다. 다른 사람·다른 회차가 켠 서버와 에뮬레이터는 두고 간다.
 kill_tree() { local k; for k in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$k"; done; kill "$1" 2>/dev/null || true; }
 qa_adb() { local a=${QA_ADB:-$(pj "x(p.get('adb',''))")}; "${a:-adb}" "$@" 2>/dev/null </dev/null | tr -d '\r'; }
-emu_name() { qa_adb -s "$1" emu avd name | head -1; }   # emulator-5554 → AVD 이름
-emu_serial() { local s; for s in $(qa_adb devices | awk '/^emulator-/{print $1}'); do [ "$(emu_name "$s")" = "$1" ] && { echo "$s"; return; }; done; return 0; }
+emu_name() { qa_adb -s "$1" emu avd name | head -1 || true; }   # emulator-5554 → AVD 이름(offline 이면 빈 값)
+emu_serials() { qa_adb devices | awk '/^emulator-/{print $1}' || true; }
+emu_serial() { local s; for s in $(emu_serials); do [ "$(emu_name "$s")" = "$1" ] && { echo "$s"; return; }; done; return 0; }
+running() { ps -ww -o command= -p "$1" 2>/dev/null | grep -qF -- "$2"; }   # 번호가 다른 프로그램에 다시 쓰였으면 거짓
+# 켤 때 적은 emulator 프로세스가 살아 있어야 이 실행 폴더가 켠 에뮬레이터다. 이름만 같은 것은 남의 것이다.
+emu_ours() { local avd pid; [ -f "$QA_RUN/state/emu-$1" ] || return 1; read -r avd pid < "$QA_RUN/state/emu-$1"; running "$pid" "-avd $avd"; }
 stop_servers() {
   local f pid port n=0
   for f in "$QA_RUN"/state/serve-*.pid; do
     [ -f "$f" ] || continue; read -r pid port < "$f"
-    # 번호가 다른 프로그램에 다시 쓰였으면 끄지 않는다
-    if ps -o command= -p "$pid" 2>/dev/null | grep -q -- "$port"; then kill_tree "$pid"; n=$((n + 1)); fi
+    if running "$pid" "$port"; then kill_tree "$pid"; n=$((n + 1)); fi
     rm -f "$f"
   done
   echo "개발 서버 종료 ${n}개"
 }
 stop_emus() {
-  local f avd s i
+  local f avd pid s i rc=0
   for f in "$QA_RUN"/state/emu-*; do
-    [ -f "$f" ] || continue; avd=$(cat "$f"); s=$(emu_serial "$avd")
-    if [ -n "$s" ]; then
-      qa_adb -s "$s" emu kill >/dev/null || true
-      for i in $(seq 1 "${QA_EMU_WAIT:-20}"); do [ -n "$(emu_serial "$avd")" ] || break; sleep 1; done
-      [ -z "$(emu_serial "$avd")" ] || { echo "에뮬레이터가 아직 돕니다: $avd ($s)" >&2; continue; }
-      echo "에뮬레이터 종료: $avd"
-    fi
-    rm -f "$f"
+    [ -f "$f" ] || continue; read -r avd pid < "$f"
+    if ! emu_ours "$avd"; then echo "이미 꺼짐: $avd (같은 이름이 돌고 있으면 다른 곳에서 켠 것이라 두고 간다)"; rm -f "$f"; continue; fi
+    # 부팅 중이면 adb 에 늦게 보인다. 보일 때까지 기다렸다가 끈다
+    for i in $(seq 1 "${QA_EMU_WAIT:-30}"); do
+      s=$(emu_serial "$avd"); [ -z "$s" ] || qa_adb -s "$s" emu kill >/dev/null || true
+      sleep 1; [ -n "$(emu_serial "$avd")" ] || [ -z "$s" ] || break
+    done
+    if [ -z "$s" ] || [ -n "$(emu_serial "$avd")" ]; then echo "에뮬레이터를 끄지 못했습니다: $avd. 창을 직접 닫거나 잠시 뒤 qa stop 을 다시 하십시오" >&2; rc=1; continue; fi
+    echo "에뮬레이터 종료: $avd"; rm -f "$f"
   done
+  return $rc
 }
 still_on() {
   local f; for f in "$QA_RUN"/state/serve-*.pid "$QA_RUN"/state/emu-*; do [ -f "$f" ] && echo "  켜 둔 것: $(basename "$f" .pid)"; done; return 0
@@ -144,6 +149,8 @@ serve)
   need_run
   for a in "$@"; do
     W=$(wt_of "$a"); port=$(app_field "$a" port); c=$(app_field "$a" serve); c=${c//\{port\}/$port}
+    if [ -f "$QA_RUN/state/serve-$a.pid" ]; then read -r pid old < "$QA_RUN/state/serve-$a.pid"; if running "$pid" "$old"; then echo "$a 이미 켬 http://127.0.0.1:$old"; continue; fi; fi
+    if curl -s -o /dev/null "http://127.0.0.1:$port/"; then echo "$a http://127.0.0.1:$port (이 실행 폴더가 켠 서버가 아니다. qa stop 이 끄지 않는다)"; continue; fi
     (cd "$W" && { nohup bash -c "$c" > "$QA_RUN/logs/vite-$a.log" 2>&1 & echo "$! $port" > "$QA_RUN/state/serve-$a.pid"; })
     for i in $(seq 1 30); do curl -s -o /dev/null "http://127.0.0.1:$port/" && break; sleep 2; done
     curl -s -o /dev/null "http://127.0.0.1:$port/" && echo "$a http://127.0.0.1:$port" || die "$a 서버 기동 실패: logs/vite-$a.log"
@@ -156,22 +163,23 @@ emu)
   need_run; sub=${1:-list}; shift || true
   case $sub in
   list)
-    for s in $(qa_adb devices | awk '/^emulator-/{print $1}'); do
-      n=$(emu_name "$s"); [ -f "$QA_RUN/state/emu-$n" ] && who="이 실행 폴더가 켬" || who="다른 곳에서 켬"; echo "$s  $n  ($who)"
+    for s in $(emu_serials); do
+      n=$(emu_name "$s"); if emu_ours "$n"; then who="이 실행 폴더가 켬"; else who="다른 곳에서 켬"; fi; echo "$s  ${n:-이름 모름(offline)}  ($who)"
     done ;;
   stop) stop_emus ;;
   start)
     [ $# -ge 1 ] || die "usage: qa emu start <app|AVD>"
     avd=$(pj "p['apps'].get('$1', {}).get('avd') or '$1'")
     s=$(emu_serial "$avd")
-    if [ -n "$s" ]; then echo "이미 돕니다: $avd ($s). 이 실행 폴더가 켠 것이 아니면 qa stop 이 끄지 않습니다."; exit 0; fi
+    if emu_ours "$avd"; then echo "이미 켬: $avd ${s:-(부팅 중)}"; exit 0; fi
+    if [ -n "$s" ]; then echo "이미 돕니다: $avd ($s). 다른 곳에서 켠 것이라 qa stop 이 끄지 않습니다."; exit 0; fi
     a=${QA_ADB:-$(pj "x(p.get('adb',''))")}; a=${a:-$(command -v adb || true)}; [ -n "$a" ] || die "adb 가 없습니다"
     E=${QA_EMULATOR:-}
     [ -n "$E" ] || for E in "$(dirname "$a")/../emulator/emulator.exe" "$(dirname "$a")/../emulator/emulator" "$(command -v emulator || true)"; do [ -f "$E" ] && break; done
     [ -f "$E" ] || die "emulator 를 찾지 못했습니다. QA_EMULATOR 로 경로를 주십시오"
     "$E" -list-avds </dev/null 2>/dev/null | tr -d '\r' | grep -qxF -- "$avd" || die "없는 AVD: $avd"
     nohup "$E" -avd "$avd" -no-snapshot-save > "$QA_RUN/logs/emu-$avd.log" 2>&1 </dev/null &
-    echo "$avd" > "$QA_RUN/state/emu-$avd"
+    echo "$avd $!" > "$QA_RUN/state/emu-$avd"
     for i in $(seq 1 "${QA_EMU_WAIT:-90}"); do
       s=$(emu_serial "$avd"); [ -n "$s" ] && [ "$(qa_adb -s "$s" shell getprop sys.boot_completed)" = 1 ] && break; s=; sleep 2
     done
@@ -205,7 +213,7 @@ status)
   echo "  결과 $(ls "$QA_RUN"/results/*.json 2>/dev/null | wc -l)건"
   ;;
 clean)
-  need_run; stop_servers; stop_emus
+  need_run; stop_servers; stop_emus || true
   for W in "$QA_RUN"/wt/*/; do
     [ -e "$W/.git" ] || continue
     [ -z "$(git -C "$W" status -s --untracked-files=no)" ] || { echo "변경이 남은 워크트리는 건너뜀: $W"; continue; }
