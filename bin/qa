@@ -50,16 +50,18 @@ stop_servers() {
   echo "개발 서버 종료 ${n}개"
 }
 stop_emus() {
-  local f avd pid s i rc=0
+  local f avd pid s i sent rc=0
   for f in "$QA_RUN"/state/emu-*; do
     [ -f "$f" ] || continue; read -r avd pid < "$f"
     if ! emu_ours "$avd"; then echo "이미 꺼짐: $avd (같은 이름이 돌고 있으면 다른 곳에서 켠 것이라 두고 간다)"; rm -f "$f"; continue; fi
     # 부팅 중이면 adb 에 늦게 보인다. 보일 때까지 기다렸다가 끈다
+    sent=
     for i in $(seq 1 "${QA_EMU_WAIT:-30}"); do
-      s=$(emu_serial "$avd"); [ -z "$s" ] || qa_adb -s "$s" emu kill >/dev/null || true
-      sleep 1; [ -n "$(emu_serial "$avd")" ] || [ -z "$s" ] || break
+      s=$(emu_serial "$avd")
+      if [ -n "$s" ]; then qa_adb -s "$s" emu kill >/dev/null || true; sent=1; elif [ -n "$sent" ]; then break; fi
+      sleep 1
     done
-    if [ -z "$s" ] || [ -n "$(emu_serial "$avd")" ]; then echo "에뮬레이터를 끄지 못했습니다: $avd. 창을 직접 닫거나 잠시 뒤 qa stop 을 다시 하십시오" >&2; rc=1; continue; fi
+    if [ -z "$sent" ] || [ -n "$(emu_serial "$avd")" ]; then echo "에뮬레이터를 끄지 못했습니다: $avd. 창을 직접 닫거나 잠시 뒤 qa stop 을 다시 하십시오" >&2; rc=1; continue; fi
     echo "에뮬레이터 종료: $avd"; rm -f "$f"
   done
   return $rc
